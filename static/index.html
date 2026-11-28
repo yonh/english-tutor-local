@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>离线英语对聊 Emma</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, system-ui, sans-serif; margin: 0; background: #0f1720; color: #e8edf2; height: 100vh; display: flex; flex-direction: column; }
+  header { padding: 14px 20px; border-bottom: 1px solid #22303d; display: flex; align-items: center; gap: 12px; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  #status { font-size: 13px; color: #8fa3b5; }
+  #status.on { color: #4ade80; }
+  #chat { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { max-width: 72%; padding: 10px 14px; border-radius: 14px; line-height: 1.5; font-size: 15px; white-space: pre-wrap; }
+  .user { align-self: flex-end; background: #1f4d3a; }
+  .emma { align-self: flex-start; background: #1e2f42; }
+  .sys { align-self: center; color: #64748b; font-size: 12px; padding: 2px; }
+  footer { padding: 16px 20px; border-top: 1px solid #22303d; display: flex; align-items: center; gap: 14px; }
+  #talkBtn { width: 64px; height: 64px; border-radius: 50%; border: none; font-size: 26px; cursor: pointer; background: #334155; transition: all .15s; }
+  #talkBtn.active { background: #22c55e; box-shadow: 0 0 24px #22c55e66; }
+  #hint { color: #8fa3b5; font-size: 13px; }
+  #resetBtn { margin-left: auto; background: none; border: 1px solid #334155; color: #8fa3b5; border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Emma · 离线英语对聊</h1>
+  <span id="status">未连接</span>
+</header>
+<div id="chat"></div>
+<footer>
+  <button id="talkBtn" title="开始/停止">🎙️</button>
+  <span id="hint">点击麦克风开始说话。Emma 说话时你可以直接打断她。</span>
+  <button id="resetBtn">重置对话</button>
+</div>
+<script>
+const WS_URL = `ws://${location.host}/ws`;
+let ws, mediaStream, audioCtx, workletNode, running = false;
+let playCtx, nextPlayTime = 0, playingSources = new Set();
+
+const chat = document.getElementById('chat');
+const statusEl = document.getElementById('status');
+const talkBtn = document.getElementById('talkBtn');
+
+function addMsg(cls, text) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + cls;
+  d.textContent = text;
+  chat.appendChild(d);
+  chat.scrollTop = chat.scrollHeight;
+  return d;
+}
+
+function connect() {
+  ws = new WebSocket(WS_URL);
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => { statusEl.textContent = '已连接'; statusEl.className = 'on'; };
+  ws.onclose = () => { statusEl.textContent = '已断开，重连中…'; statusEl.className = ''; setTimeout(connect, 1500); };
+  ws.onmessage = (ev) => {
+    if (typeof ev.data === 'string') {
+      const m = JSON.parse(ev.data);
+      if (m.type === 'user_text') addMsg('user', m.text);
+      else if (m.type === 'reply_start') { currentReply = addMsg('emma', '…'); }
+      else if (m.type === 'reply_end') { if (currentReply) currentReply.textContent = m.text; }
+      else if (m.type === 'interrupt') { stopPlayback(); if (currentReply) currentReply.textContent = currentReply.textContent.replace(/…$/, '(被打断)'); }
+      else if (m.type === 'error') addMsg('sys', '服务器错误');
+    } else {
+      playAudio(ev.data);
+    }
+  };
+}
+let currentReply = null;
+
+function playAudio(buf) {
+  if (!playCtx) playCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
+  const pcm = new Int16Array(buf);
+  const f32 = new Float32Array(pcm.length);
+  for (let i = 0; i < pcm.length; i++) f32[i] = pcm[i] / 32768;
+  const ab = playCtx.createBuffer(1, f32.length, 24000);
+  ab.getChannelData(0).set(f32);
+  const src = playCtx.createBufferSource();
+  src.buffer = ab;
+  src.connect(playCtx.destination);
+  const now = playCtx.currentTime;
+  if (nextPlayTime < now) nextPlayTime = now + 0.03;
+  src.start(nextPlayTime);
+  playingSources.add(src);
+  src.onended = () => playingSources.delete(src);
+  nextPlayTime += ab.duration;
+}
+
+function stopPlayback() {
+  for (const s of playingSources) { try { s.stop(); } catch (e) {} }
+  playingSources.clear();
+  nextPlayTime = 0;
+}
+
+async function startTalk() {
+  mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+  const src = audioCtx.createMediaStreamSource(mediaStream);
+  await audioCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([`
+    class PcmWorklet extends AudioWorkletProcessor {
+      process(inputs) {
+        const ch = inputs[0][0];
+        if (ch) {
+          const pcm = new Int16Array(ch.length);
+          for (let i = 0; i < ch.length; i++) pcm[i] = Math.max(-32768, Math.min(32767, ch[i] * 32768));
+          this.port.postMessage(pcm.buffer, [pcm.buffer]);
+        }
+        return true;
+      }
+    }
+    registerProcessor('pcm-worklet', PcmWorklet);
+  `], { type: 'application/javascript' })));
+  workletNode = new AudioWorkletNode(audioCtx, 'pcm-worklet');
+  workletNode.port.onmessage = (e) => {
+    if (ws && ws.readyState === 1) ws.send(e.data);
+  };
+  src.connect(workletNode);
+  running = true;
+  talkBtn.classList.add('active');
+  document.getElementById('hint').textContent = '正在聆听…说完后停顿一下，Emma 就会回答。';
+}
+
+function stopTalk() {
+  running = false;
+  talkBtn.classList.remove('active');
+  if (workletNode) workletNode.disconnect();
+  if (audioCtx) audioCtx.close();
+  if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
+  document.getElementById('hint').textContent = '点击麦克风开始说话。';
+}
+
+talkBtn.onclick = async () => {
+  if (!running) { try { await startTalk(); } catch (e) { addMsg('sys', '无法访问麦克风: ' + e.message); } }
+  else stopTalk();
+};
+
+document.getElementById('resetBtn').onclick = () => {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'reset' }));
+  chat.innerHTML = '';
+  stopPlayback();
+};
+
+connect();
+</script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+av==19.0.2
+ctranslate2==4.9.1
+fastapi==0.165.0
+faster-whisper==1.2.1
+kokoro-onnx==0.6.1
+mlx==0.32.5
+mlx-lm==0.32.2
+mlx-metal==0.32.5
+numpy==2.5.5
+onnxruntime==1.32.0
+scipy==1.18.1
+silero-vad==6.3
+soundfile==0.14.0
+torch==2.15.0
+uvicorn==0.54.0
+websockets==17.4

@@ -1,0 +1,7 @@
+.venv/
+models/
+server.log
+__pycache__/
+*.pyc
+.DS_Store
+nohup.out
