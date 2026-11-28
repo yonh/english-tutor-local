@@ -2,7 +2,8 @@
 
 Pipeline: browser mic -> PCM16/16kHz over WebSocket -> silero VAD ->
 faster-whisper ASR -> Qwen3-4B (MLX) streaming -> kokoro TTS per sentence ->
-PCM16/24kHz audio chunks back to browser. Supports barge-in.
+PCM16/24kHz audio chunks back to browser. Supports barge-in, named sessions,
+prompt-file-driven summaries and review mode.
 """
 
 import asyncio
@@ -16,6 +17,7 @@ import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("tutor")
@@ -23,7 +25,7 @@ log = logging.getLogger("tutor")
 SAMPLE_RATE_IN = 16000
 VAD_WINDOW = 512  # samples per silero frame at 16kHz (32ms)
 SPEECH_THRESH = 0.5
-END_OF_SPEECH_MS = 700  # silence duration to close an utterance
+END_OF_SPEECH_MS = 700
 MIN_UTTERANCE_MS = 300
 
 app = FastAPI()
@@ -73,9 +75,81 @@ def get_mouth():
     return _mouth
 
 
-class UtteranceDetector:
-    """State machine over silero VAD probabilities."""
+# ================= session REST API =================
 
+from tutor import sessions as store
+from tutor import summarize as summ
+
+
+class NewSession(BaseModel):
+    name: str | None = None
+
+
+class Rename(BaseModel):
+    name: str
+
+
+class SummaryReq(BaseModel):
+    prompt_name: str
+
+
+@app.get("/api/sessions")
+def api_list_sessions():
+    return store.list_sessions()
+
+
+@app.post("/api/sessions")
+def api_create_session(body: NewSession):
+    sess = store.create_session(body.name)
+    return {"id": sess["id"], "name": sess["name"]}
+
+
+@app.get("/api/sessions/{sid}")
+def api_get_session(sid: str):
+    sess = store.load_session(sid)
+    if not sess:
+        return {"error": "not found"}, 404
+    return sess
+
+
+@app.delete("/api/sessions/{sid}")
+def api_delete_session(sid: str):
+    return {"ok": store.delete_session(sid)}
+
+
+@app.post("/api/sessions/{sid}/rename")
+def api_rename_session(sid: str, body: Rename):
+    sess = store.rename_session(sid, body.name)
+    return {"ok": bool(sess)}
+
+
+@app.get("/api/prompts")
+def api_list_prompts():
+    return summ.list_prompts()
+
+
+@app.post("/api/sessions/{sid}/summary")
+async def api_make_summary(sid: str, body: SummaryReq):
+    sess = store.load_session(sid)
+    if not sess:
+        return {"error": "session not found"}
+    transcript = store.transcript_of(sess, max_messages=60)
+    if not transcript.strip():
+        return {"error": "会话还没有内容，先聊几句吧"}
+    loop = asyncio.get_running_loop()
+    try:
+        text = await loop.run_in_executor(
+            None, summ.summarize, get_brain(), transcript, body.prompt_name
+        )
+    except FileNotFoundError as e:
+        return {"error": str(e)}
+    store.append_summary(sid, body.prompt_name, text)
+    return {"prompt_name": body.prompt_name, "text": text}
+
+
+# ================= voice pipeline =================
+
+class UtteranceDetector:
     def __init__(self):
         self.in_speech = False
         self.silence_ms = 0.0
@@ -83,7 +157,6 @@ class UtteranceDetector:
         self.buf = bytearray()
 
     def feed_frame(self, pcm_bytes, prob):
-        """Returns 'end' when an utterance just ended, else None."""
         if prob > SPEECH_THRESH:
             self.in_speech = True
             self.silence_ms = 0.0
@@ -92,7 +165,7 @@ class UtteranceDetector:
             return None
         if self.in_speech:
             self.silence_ms += 32
-            self.buf.extend(pcm_bytes)  # keep trailing silence for ASR context
+            self.buf.extend(pcm_bytes)
             if self.silence_ms >= END_OF_SPEECH_MS:
                 self.in_speech = False
                 self.silence_ms = 0.0
@@ -108,16 +181,24 @@ class UtteranceDetector:
         self.buf.clear()
         return data
 
-    def is_speaking(self):
-        return self.in_speech
+
+def past_summaries_text(session_id):
+    """Collect summaries from ALL sessions except the current one (and current too)."""
+    parts = []
+    for meta in store.list_sessions():
+        sess = store.load_session(meta["id"])
+        if not sess:
+            continue
+        for s in sess.get("summaries", [])[-2:]:
+            parts.append(f"[{sess['name']} · {s['prompt_name']}]\n{s['text']}")
+    return "\n\n".join(parts[-4:]) if parts else None
 
 
 async def run_pipeline(ws, pcm_bytes, state):
-    """Full turn: ASR -> LLM stream -> TTS -> audio out. Cancellable for barge-in."""
     loop = asyncio.get_running_loop()
+    sid = state.get("session_id")
     try:
         t0 = time.monotonic()
-        # --- ASR ---
         text, lang = await loop.run_in_executor(None, get_ears().transcribe, pcm_bytes)
         text = text.strip()
         if not text:
@@ -126,7 +207,6 @@ async def run_pipeline(ws, pcm_bytes, state):
         log.info("ASR [%.2fs] (%s): %s", time.monotonic() - t0, lang, text)
         await ws.send_text(json.dumps({"type": "user_text", "text": text}))
 
-        # --- LLM streaming, sentences to TTS as early as possible ---
         from tutor.brain import SentenceStreamer
 
         brain = get_brain()
@@ -134,10 +214,12 @@ async def run_pipeline(ws, pcm_bytes, state):
         streamer = SentenceStreamer()
         reply_parts = []
         first_audio_at = [None]
+        mode = state.get("mode", "chat")
+        past = past_summaries_text(sid) if mode == "review" else None
 
         def gen_sentences(q):
             try:
-                for chunk in brain.stream_reply(text):
+                for chunk in brain.stream_reply(sid or "default", text, mode=mode, past_summaries=past):
                     for sent in streamer.feed(chunk):
                         loop.call_soon_threadsafe(q.put_nowait, sent)
                 for sent in streamer.flush():
@@ -146,7 +228,7 @@ async def run_pipeline(ws, pcm_bytes, state):
                 loop.call_soon_threadsafe(q.put_nowait, None)
 
         q = asyncio.Queue()
-        gen_thread = loop.run_in_executor(None, gen_sentences, q)
+        loop.run_in_executor(None, gen_sentences, q)
 
         await ws.send_text(json.dumps({"type": "reply_start"}))
         t_llm = time.monotonic()
@@ -161,18 +243,21 @@ async def run_pipeline(ws, pcm_bytes, state):
             if first_audio_at[0] is None:
                 first_audio_at[0] = time.monotonic()
                 log.info("latency: utterance->first audio %.2fs", first_audio_at[0] - t0)
-            # stream audio in ~100ms chunks (24kHz PCM16 mono: 4800 bytes per 100ms)
             chunk = 4800
             for i in range(0, len(audio), chunk):
                 if state["interrupted"]:
                     return
                 await ws.send_bytes(audio[i:i + chunk])
-                # pace slightly faster than realtime to build a small jitter buffer client-side
                 await asyncio.sleep(0.02)
 
         full_reply = " ".join(reply_parts)
         log.info("LLM total [%.2fs]: %s", time.monotonic() - t_llm, full_reply)
         await ws.send_text(json.dumps({"type": "reply_end", "text": full_reply}))
+
+        # persist turn to session
+        if sid:
+            store.append_message(sid, "user", text)
+            store.append_message(sid, "assistant", full_reply)
     except asyncio.CancelledError:
         log.info("pipeline cancelled (barge-in)")
         raise
@@ -190,8 +275,8 @@ async def ws_endpoint(ws: WebSocket):
     log.info("client connected")
     vad = get_vad()
     det = UtteranceDetector()
-    pending = bytearray()  # bytes not yet forming a full 512-sample window
-    state = {"interrupted": False, "speaking": False}
+    pending = bytearray()
+    state = {"interrupted": False, "session_id": None, "mode": "chat"}
     pipeline_task = None
 
     async def cancel_pipeline():
@@ -216,8 +301,15 @@ async def ws_endpoint(ws: WebSocket):
                 break
             if msg.get("text"):
                 data = json.loads(msg["text"])
-                if data.get("type") == "reset":
-                    get_brain().reset()
+                t = data.get("type")
+                if t == "bind":
+                    # client binds this connection to a session + mode
+                    state["session_id"] = data.get("session_id")
+                    state["mode"] = data.get("mode", "chat")
+                    log.info("bound to session %s mode %s", state["session_id"], state["mode"])
+                elif t == "reset":
+                    if state["session_id"]:
+                        get_brain().reset(state["session_id"])
                     await cancel_pipeline()
                     state["interrupted"] = False
                 continue
@@ -226,17 +318,16 @@ async def ws_endpoint(ws: WebSocket):
                 continue
             pending.extend(raw)
 
-            while len(pending) >= VAD_WINDOW * 2:  # 16-bit samples -> 2 bytes
+            while len(pending) >= VAD_WINDOW * 2:
                 frame = bytes(pending[: VAD_WINDOW * 2])
                 del pending[: VAD_WINDOW * 2]
                 audio = np.frombuffer(frame, dtype=np.int16).astype(np.float32) / 32768.0
                 prob = float(vad(torch.from_numpy(audio), SAMPLE_RATE_IN).item())
 
-                # barge-in: user speaks while pipeline is producing audio
                 if prob > SPEECH_THRESH and pipeline_task and not pipeline_task.done():
                     log.info("barge-in detected")
                     await cancel_pipeline()
-                    det = UtteranceDetector()  # fresh utterance starts now
+                    det = UtteranceDetector()
                     det.in_speech = True
                     det.buf.extend(frame)
                     continue
@@ -270,7 +361,6 @@ async def health():
 
 
 def main():
-    # warm up models before serving
     get_vad()
     get_ears()
     get_mouth()

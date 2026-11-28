@@ -95,4 +95,5 @@ async def main():
     print("BARGE-IN + CHINESE CHECKS PASSED")
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

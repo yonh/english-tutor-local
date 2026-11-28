@@ -119,4 +119,5 @@ async def main():
     print("ALL E2E CHECKS PASSED")
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

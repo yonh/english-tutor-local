@@ -5,42 +5,96 @@
 <title>离线英语对聊 Emma</title>
 <style>
   * { box-sizing: border-box; }
-  body { font-family: -apple-system, system-ui, sans-serif; margin: 0; background: #0f1720; color: #e8edf2; height: 100vh; display: flex; flex-direction: column; }
-  header { padding: 14px 20px; border-bottom: 1px solid #22303d; display: flex; align-items: center; gap: 12px; }
-  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  body { font-family: -apple-system, system-ui, sans-serif; margin: 0; background: #0f1720; color: #e8edf2; height: 100vh; display: flex; }
+  /* sidebar */
+  #sidebar { width: 240px; border-right: 1px solid #22303d; display: flex; flex-direction: column; background: #0c1219; }
+  #sidebar h2 { font-size: 13px; color: #8fa3b5; padding: 14px 14px 8px; margin: 0; font-weight: 500; }
+  #newSessionBtn { margin: 0 12px 10px; background: #1d4ed8; color: #fff; border: none; border-radius: 8px; padding: 8px; cursor: pointer; font-size: 14px; }
+  #newSessionBtn:hover { background: #2563eb; }
+  #sessionList { flex: 1; overflow-y: auto; }
+  .sess { padding: 9px 14px; cursor: pointer; font-size: 14px; border-left: 3px solid transparent; display: flex; align-items: center; gap: 6px; }
+  .sess:hover { background: #16202c; }
+  .sess.active { background: #16202c; border-left-color: #3b82f6; }
+  .sess .meta { font-size: 11px; color: #64748b; display: block; }
+  .sess .del { margin-left: auto; color: #475569; font-size: 15px; padding: 0 2px; }
+  .sess .del:hover { color: #f87171; }
+  /* main */
+  #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  header { padding: 12px 20px; border-bottom: 1px solid #22303d; display: flex; align-items: center; gap: 12px; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  #sessName { color: #8fa3b5; font-size: 14px; border: none; background: none; color: inherit; border-bottom: 1px dashed #334155; min-width: 120px; }
   #status { font-size: 13px; color: #8fa3b5; }
   #status.on { color: #4ade80; }
+  #modeSel { margin-left: auto; display: flex; gap: 6px; }
+  #modeSel button { background: #16202c; color: #8fa3b5; border: 1px solid #22303d; border-radius: 8px; padding: 5px 12px; font-size: 13px; cursor: pointer; }
+  #modeSel button.on { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
   #chat { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 10px; }
   .msg { max-width: 72%; padding: 10px 14px; border-radius: 14px; line-height: 1.5; font-size: 15px; white-space: pre-wrap; }
   .user { align-self: flex-end; background: #1f4d3a; }
   .emma { align-self: flex-start; background: #1e2f42; }
   .sys { align-self: center; color: #64748b; font-size: 12px; padding: 2px; }
-  footer { padding: 16px 20px; border-top: 1px solid #22303d; display: flex; align-items: center; gap: 14px; }
-  #talkBtn { width: 64px; height: 64px; border-radius: 50%; border: none; font-size: 26px; cursor: pointer; background: #334155; transition: all .15s; }
+  footer { padding: 14px 20px; border-top: 1px solid #22303d; display: flex; align-items: center; gap: 14px; }
+  #talkBtn { width: 60px; height: 60px; border-radius: 50%; border: none; font-size: 24px; cursor: pointer; background: #334155; transition: all .15s; }
   #talkBtn.active { background: #22c55e; box-shadow: 0 0 24px #22c55e66; }
   #hint { color: #8fa3b5; font-size: 13px; }
-  #resetBtn { margin-left: auto; background: none; border: 1px solid #334155; color: #8fa3b5; border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
+  #sumBtn { margin-left: auto; background: #16202c; border: 1px solid #22303d; color: #c4d2e0; border-radius: 8px; padding: 8px 14px; cursor: pointer; font-size: 13px; }
+  /* summary drawer */
+  #drawer { position: fixed; top: 0; right: -440px; width: 420px; height: 100vh; background: #0c1219; border-left: 1px solid #22303d; transition: right .2s, visibility .2s; display: flex; flex-direction: column; z-index: 10; visibility: hidden; }
+  #drawer.open { right: 0; visibility: visible; }
+  #drawer header { justify-content: space-between; }
+  #drawerClose { background: none; border: none; color: #8fa3b5; font-size: 20px; cursor: pointer; }
+  #promptList { padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; }
+  .promptItem { background: #16202c; border: 1px solid #22303d; border-radius: 8px; padding: 10px 12px; cursor: pointer; font-size: 14px; }
+  .promptItem:hover { border-color: #3b82f6; }
+  .promptItem .pv { font-size: 11px; color: #64748b; margin-top: 4px; }
+  #sumOut { flex: 1; overflow-y: auto; padding: 12px 16px; font-size: 14px; line-height: 1.7; white-space: pre-wrap; }
+  #sumOut .sumBlock { border-bottom: 1px solid #22303d; padding-bottom: 12px; margin-bottom: 12px; }
+  #sumOut .sumTitle { color: #60a5fa; font-size: 12px; margin-bottom: 6px; }
+  #sumLoading { color: #8fa3b5; padding: 12px 16px; display: none; }
+  .histNote { color: #475569; font-size: 11px; padding: 4px 16px; }
 </style>
 </head>
 <body>
-<header>
-  <h1>Emma · 离线英语对聊</h1>
-  <span id="status">未连接</span>
-</header>
-<div id="chat"></div>
-<footer>
-  <button id="talkBtn" title="开始/停止">🎙️</button>
-  <span id="hint">点击麦克风开始说话。Emma 说话时你可以直接打断她。</span>
-  <button id="resetBtn">重置对话</button>
+<div id="sidebar">
+  <h2>会话</h2>
+  <button id="newSessionBtn">＋ 新会话</button>
+  <div id="sessionList"></div>
+</div>
+<div id="main">
+  <header>
+    <h1>Emma</h1>
+    <input id="sessName" title="点击重命名">
+    <span id="status">未连接</span>
+    <div id="modeSel">
+      <button data-mode="chat" class="on">对话</button>
+      <button data-mode="review">复习</button>
+    </div>
+  </header>
+  <div id="chat"></div>
+  <footer>
+    <button id="talkBtn" title="开始/停止">🎙️</button>
+    <span id="hint">点击麦克风开始说话。Emma 说话时你可以直接打断她。</span>
+    <button id="sumBtn">📝 总结</button>
+  </footer>
+</div>
+<div id="drawer">
+  <header>
+    <h1>总结</h1>
+    <button id="drawerClose">✕</button>
+  </header>
+  <div class="histNote">选择总结角度（角度可在 prompts/ 目录里随意增删，无需改代码）：</div>
+  <div id="promptList"></div>
+  <div id="sumLoading">Emma 正在总结，约 10~30 秒…</div>
+  <div id="sumOut"></div>
 </div>
 <script>
 const WS_URL = `ws://${location.host}/ws`;
 let ws, mediaStream, audioCtx, workletNode, running = false;
 let playCtx, nextPlayTime = 0, playingSources = new Set();
+let currentSession = null, mode = 'chat', currentReply = null;
 
-const chat = document.getElementById('chat');
-const statusEl = document.getElementById('status');
-const talkBtn = document.getElementById('talkBtn');
+const $ = (id) => document.getElementById(id);
+const chat = $('chat');
 
 function addMsg(cls, text) {
   const d = document.createElement('div');
@@ -51,11 +105,16 @@ function addMsg(cls, text) {
   return d;
 }
 
+/* ---------- websocket ---------- */
 function connect() {
   ws = new WebSocket(WS_URL);
   ws.binaryType = 'arraybuffer';
-  ws.onopen = () => { statusEl.textContent = '已连接'; statusEl.className = 'on'; };
-  ws.onclose = () => { statusEl.textContent = '已断开，重连中…'; statusEl.className = ''; setTimeout(connect, 1500); };
+  ws.onopen = () => {
+    $('status').textContent = '已连接';
+    $('status').className = 'on';
+    if (currentSession) bindSession();
+  };
+  ws.onclose = () => { $('status').textContent = '已断开，重连中…'; $('status').className = ''; setTimeout(connect, 1500); };
   ws.onmessage = (ev) => {
     if (typeof ev.data === 'string') {
       const m = JSON.parse(ev.data);
@@ -69,8 +128,14 @@ function connect() {
     }
   };
 }
-let currentReply = null;
 
+function bindSession() {
+  if (ws && ws.readyState === 1 && currentSession) {
+    ws.send(JSON.stringify({ type: 'bind', session_id: currentSession.id, mode }));
+  }
+}
+
+/* ---------- audio playback ---------- */
 function playAudio(buf) {
   if (!playCtx) playCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
   const pcm = new Int16Array(buf);
@@ -95,6 +160,7 @@ function stopPlayback() {
   nextPlayTime = 0;
 }
 
+/* ---------- mic ---------- */
 async function startTalk() {
   mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
   audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
@@ -119,31 +185,143 @@ async function startTalk() {
   };
   src.connect(workletNode);
   running = true;
-  talkBtn.classList.add('active');
-  document.getElementById('hint').textContent = '正在聆听…说完后停顿一下，Emma 就会回答。';
+  $('talkBtn').classList.add('active');
+  $('hint').textContent = '正在聆听…说完后停顿一下，Emma 就会回答。';
 }
 
 function stopTalk() {
   running = false;
-  talkBtn.classList.remove('active');
+  $('talkBtn').classList.remove('active');
   if (workletNode) workletNode.disconnect();
   if (audioCtx) audioCtx.close();
   if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
-  document.getElementById('hint').textContent = '点击麦克风开始说话。';
+  $('hint').textContent = '点击麦克风开始说话。';
 }
 
-talkBtn.onclick = async () => {
+$('talkBtn').onclick = async () => {
   if (!running) { try { await startTalk(); } catch (e) { addMsg('sys', '无法访问麦克风: ' + e.message); } }
   else stopTalk();
 };
 
-document.getElementById('resetBtn').onclick = () => {
-  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'reset' }));
+/* ---------- sessions ---------- */
+async function loadSessions() {
+  const list = await (await fetch('/api/sessions')).json();
+  const el = $('sessionList');
+  el.innerHTML = '';
+  for (const s of list) {
+    const d = document.createElement('div');
+    d.className = 'sess' + (currentSession && currentSession.id === s.id ? ' active' : '');
+    d.innerHTML = `<div><div>${s.name}</div><span class="meta">${s.message_count} 条 · ${s.summary_count} 总结</span></div><span class="del" title="删除">✕</span>`;
+    d.onclick = (e) => {
+      if (e.target.classList.contains('del')) return;
+      openSession(s.id);
+    };
+    d.querySelector('.del').onclick = async (e) => {
+      e.stopPropagation();
+      if (!confirm('删除这个会话？')) return;
+      await fetch('/api/sessions/' + s.id, { method: 'DELETE' });
+      if (currentSession && currentSession.id === s.id) currentSession = null;
+      loadSessions();
+      if (!currentSession) firstSession();
+    };
+    el.appendChild(d);
+  }
+  return list;
+}
+
+async function openSession(sid) {
+  const sess = await (await fetch('/api/sessions/' + sid)).json();
+  currentSession = sess;
+  $('sessName').value = sess.name;
   chat.innerHTML = '';
-  stopPlayback();
+  for (const m of sess.messages || []) {
+    addMsg(m.role === 'user' ? 'user' : 'emma', m.text);
+  }
+  bindSession();
+  loadSessions();
+}
+
+async function firstSession() {
+  const list = await loadSessions();
+  if (list.length) openSession(list[0].id);
+  else createSession();
+}
+
+async function createSession() {
+  const r = await (await fetch('/api/sessions', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: null })
+  })).json();
+  await loadSessions();
+  openSession(r.id);
+}
+
+$('newSessionBtn').onclick = createSession;
+
+$('sessName').onchange = async () => {
+  if (!currentSession) return;
+  await fetch(`/api/sessions/${currentSession.id}/rename`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: $('sessName').value })
+  });
+  loadSessions();
 };
 
+/* ---------- mode ---------- */
+document.querySelectorAll('#modeSel button').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('#modeSel button').forEach(x => x.classList.remove('on'));
+    b.classList.add('on');
+    mode = b.dataset.mode;
+    bindSession();
+    if (mode === 'review') addMsg('sys', '复习模式：Emma 会根据你过往会话的总结来考你。先对历史会话生成总结效果更好。');
+  };
+});
+
+/* ---------- summary drawer ---------- */
+$('sumBtn').onclick = async () => {
+  $('drawer').classList.add('open');
+  const prompts = await (await fetch('/api/prompts')).json();
+  const el = $('promptList');
+  el.innerHTML = '';
+  for (const p of prompts) {
+    const d = document.createElement('div');
+    d.className = 'promptItem';
+    d.innerHTML = `${p.title}<div class="pv">${p.preview}…</div>`;
+    d.onclick = () => runSummary(p.name);
+    el.appendChild(d);
+  }
+  renderPastSummaries();
+};
+
+$('drawerClose').onclick = () => $('drawer').classList.remove('open');
+
+async function renderPastSummaries() {
+  if (!currentSession) return;
+  const sess = await (await fetch('/api/sessions/' + currentSession.id)).json();
+  $('sumOut').innerHTML = '';
+  for (const s of (sess.summaries || []).slice().reverse()) {
+    const d = document.createElement('div');
+    d.className = 'sumBlock';
+    d.innerHTML = `<div class="sumTitle">${s.prompt_name} · ${new Date(s.ts * 1000).toLocaleString()}</div>${s.text}`;
+    $('sumOut').appendChild(d);
+  }
+}
+
+async function runSummary(promptName) {
+  if (!currentSession) return;
+  $('sumLoading').style.display = 'block';
+  const r = await (await fetch(`/api/sessions/${currentSession.id}/summary`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt_name: promptName })
+  })).json();
+  $('sumLoading').style.display = 'none';
+  if (r.error) { addMsg('sys', r.error); return; }
+  renderPastSummaries();
+}
+
 connect();
+firstSession();
 </script>
 </body>
 </html>
