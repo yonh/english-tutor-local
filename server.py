@@ -371,11 +371,10 @@ async def health():
 
 
 def main():
-    get_vad()
     get_ears()
     get_mouth()
     get_brain()
-    log.info("all models loaded, serving on http://127.0.0.1:8765")
+    log.info("speech and language models ready (VAD loads per connection on first frame), serving on http://127.0.0.1:8765")
     uvicorn.run(app, host="127.0.0.1", port=8765, log_level="warning")
 
 

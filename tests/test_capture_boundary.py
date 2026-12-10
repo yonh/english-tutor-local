@@ -5,6 +5,7 @@ import json
 import logging
 from pathlib import Path
 import unittest
+from types import SimpleNamespace
 
 SOURCE = Path(__file__).resolve().parents[1] / "server.py"
 
@@ -107,6 +108,29 @@ def harness():
                  run_pipeline=pipeline)
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), "exec"), scope)
     return scope["ws_endpoint"], models, turns
+
+
+class Startup(unittest.TestCase):
+    def test_main_starts_listener_without_warming_shared_vad(self):
+        main = next(node for node in ast.parse(SOURCE.read_text()).body
+                    if getattr(node, "name", None) == "main")
+        seen, app = [], object()
+
+        def run(instance, **options):
+            self.assertIs(instance, app)
+            seen.append(options)
+
+        scope = dict(app=app, uvicorn=SimpleNamespace(run=run),
+                     log=logging.getLogger(__name__),
+                     get_ears=lambda: seen.append("asr"),
+                     get_mouth=lambda: seen.append("tts"),
+                     get_brain=lambda: seen.append("llm"))
+        # Neither VAD factory is injected: any eager VAD call must fail here.
+        exec(compile(ast.Module(body=[main], type_ignores=[]), str(SOURCE), "exec"), scope)
+        scope["main"]()
+        self.assertEqual(seen, ["asr", "tts", "llm", {
+            "host": "127.0.0.1", "port": 8765, "log_level": "warning",
+        }])
 
 
 class CaptureBoundary(unittest.IsolatedAsyncioTestCase):
