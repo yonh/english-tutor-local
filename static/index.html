@@ -89,7 +89,7 @@
 </div>
 <script>
 const WS_URL = `ws://${location.host}/ws`;
-let ws, mediaStream, audioCtx, workletNode, running = false;
+let ws, mediaStream, audioCtx, workletNode, running = false, starting = false;
 let playCtx, nextPlayTime = 0, playingSources = new Set();
 let currentSession = null, mode = 'chat', currentReply = null;
 
@@ -113,6 +113,7 @@ function connect() {
     $('status').textContent = '已连接';
     $('status').className = 'on';
     if (currentSession) bindSession();
+    if (running) sendCaptureControl('capture_start');
   };
   ws.onclose = () => { $('status').textContent = '已断开，重连中…'; $('status').className = ''; setTimeout(connect, 1500); };
   ws.onmessage = (ev) => {
@@ -161,11 +162,15 @@ function stopPlayback() {
 }
 
 /* ---------- mic ---------- */
+function sendCaptureControl(type) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type }));
+}
+
 async function startTalk() {
   mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
   audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
   const src = audioCtx.createMediaStreamSource(mediaStream);
-  await audioCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([`
+  const workletURL = URL.createObjectURL(new Blob([`
     class PcmWorklet extends AudioWorkletProcessor {
       process(inputs) {
         const ch = inputs[0][0];
@@ -178,29 +183,41 @@ async function startTalk() {
       }
     }
     registerProcessor('pcm-worklet', PcmWorklet);
-  `], { type: 'application/javascript' })));
-  workletNode = new AudioWorkletNode(audioCtx, 'pcm-worklet');
-  workletNode.port.onmessage = (e) => {
-    if (ws && ws.readyState === 1) ws.send(e.data);
+  `], { type: 'application/javascript' }));
+  try { await audioCtx.audioWorklet.addModule(workletURL); }
+  finally { URL.revokeObjectURL(workletURL); }
+  const node = new AudioWorkletNode(audioCtx, 'pcm-worklet');
+  workletNode = node;
+  node.port.onmessage = (e) => {
+    if (running && workletNode === node && ws && ws.readyState === 1) ws.send(e.data);
   };
-  src.connect(workletNode);
+  src.connect(node);
   running = true;
+  sendCaptureControl('capture_start');
   $('talkBtn').classList.add('active');
   $('hint').textContent = '正在聆听…说完后停顿一下，Emma 就会回答。';
 }
 
 function stopTalk() {
+  const wasRunning = running;
   running = false;
+  if (wasRunning) sendCaptureControl('capture_end');
+  const node = workletNode, ctx = audioCtx, stream = mediaStream;
+  workletNode = audioCtx = mediaStream = null;
+  if (node) { node.port.onmessage = null; node.disconnect(); }
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  if (ctx) void ctx.close().catch(() => {});
   $('talkBtn').classList.remove('active');
-  if (workletNode) workletNode.disconnect();
-  if (audioCtx) audioCtx.close();
-  if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
   $('hint').textContent = '点击麦克风开始说话。';
 }
 
 $('talkBtn').onclick = async () => {
-  if (!running) { try { await startTalk(); } catch (e) { addMsg('sys', '无法访问麦克风: ' + e.message); } }
-  else stopTalk();
+  if (starting) return;
+  if (running) { stopTalk(); return; }
+  starting = true;
+  try { await startTalk(); }
+  catch (e) { stopTalk(); addMsg('sys', '无法访问麦克风: ' + e.message); }
+  finally { starting = false; }
 };
 
 /* ---------- sessions ---------- */
