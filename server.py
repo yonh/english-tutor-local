@@ -34,15 +34,12 @@ app = FastAPI()
 _brain = None
 _ears = None
 _mouth = None
-_vad = None
 
 
-def get_vad():
-    global _vad
-    if _vad is None:
-        from silero_vad import load_silero_vad
-        _vad = load_silero_vad(onnx=False)
-    return _vad
+def new_vad():
+    """Silero's recurrent state belongs to one socket, not the process."""
+    from silero_vad import load_silero_vad
+    return load_silero_vad(onnx=False)
 
 
 def get_ears():
@@ -273,7 +270,8 @@ async def run_pipeline(ws, pcm_bytes, state):
 async def ws_endpoint(ws: WebSocket):
     await ws.accept()
     log.info("client connected")
-    vad = get_vad()
+    vad = None
+    capture_active = True  # Legacy clients send PCM without capture controls.
     det = UtteranceDetector()
     pending = bytearray()
     state = {"interrupted": False, "session_id": None, "mode": "chat"}
@@ -307,6 +305,16 @@ async def ws_endpoint(ws: WebSocket):
                     state["session_id"] = data.get("session_id")
                     state["mode"] = data.get("mode", "chat")
                     log.info("bound to session %s mode %s", state["session_id"], state["mode"])
+                elif t == "capture_end":
+                    # Drop only unfinished microphone input, not the lesson or
+                    # an already accepted turn that is still generating.
+                    capture_active = False
+                    pending.clear()
+                    det = UtteranceDetector()
+                    if vad is not None:
+                        vad.reset_states()
+                elif t == "capture_start":
+                    capture_active = True
                 elif t == "reset":
                     if state["session_id"]:
                         get_brain().reset(state["session_id"])
@@ -314,7 +322,7 @@ async def ws_endpoint(ws: WebSocket):
                     state["interrupted"] = False
                 continue
             raw = msg.get("bytes")
-            if not raw:
+            if not capture_active or not raw:
                 continue
             pending.extend(raw)
 
@@ -322,6 +330,8 @@ async def ws_endpoint(ws: WebSocket):
                 frame = bytes(pending[: VAD_WINDOW * 2])
                 del pending[: VAD_WINDOW * 2]
                 audio = np.frombuffer(frame, dtype=np.int16).astype(np.float32) / 32768.0
+                if vad is None:
+                    vad = new_vad()
                 prob = float(vad(torch.from_numpy(audio), SAMPLE_RATE_IN).item())
 
                 if prob > SPEECH_THRESH and pipeline_task and not pipeline_task.done():
@@ -361,11 +371,10 @@ async def health():
 
 
 def main():
-    get_vad()
     get_ears()
     get_mouth()
     get_brain()
-    log.info("all models loaded, serving on http://127.0.0.1:8765")
+    log.info("speech and language models ready (VAD loads per connection on first frame), serving on http://127.0.0.1:8765")
     uvicorn.run(app, host="127.0.0.1", port=8765, log_level="warning")
 
 
